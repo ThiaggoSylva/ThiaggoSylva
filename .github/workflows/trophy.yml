@@ -62,6 +62,107 @@ jobs:
           echo "GITHUB_TOKEN possui acesso ao repositório."
 
       # ============================================================
+      # 3.1 Avisar quando o TROPHY_TOKEN estiver perto de expirar
+      # ============================================================
+      - name: Avisar sobre expiração do TROPHY_TOKEN
+        env:
+          TROPHY_TOKEN: ${{ secrets.TROPHY_TOKEN }}
+          EXPIRA_EM: ${{ vars.TROPHY_TOKEN_EXPIRA_EM }}
+          AVISO_DIAS: "14"
+        run: |
+          echo "Consultando a validade do TROPHY_TOKEN..."
+
+          # O GitHub devolve a data no header github-authentication-token-expiration.
+          # Formato: "2026-12-31 10:00:00 UTC" (ou com offset, tipo "+0100").
+          EXPIRA_HEADER=$(curl -sS -o /dev/null -D - \
+            -H "Authorization: Bearer $TROPHY_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/user \
+            | tr -d '\r' \
+            | grep -i '^github-authentication-token-expiration:' \
+            | cut -d' ' -f2-) || true
+
+          EXPIRA=""
+
+          if [ -n "$EXPIRA_HEADER" ]; then
+            EXPIRA=$(date -u -d "$EXPIRA_HEADER" +%Y-%m-%d 2>/dev/null || true)
+            echo "O GitHub informou a data de expiração: $EXPIRA_HEADER"
+          fi
+
+          # Reserva: se o token não informar a data, usa a variável do repositório.
+          if [ -z "$EXPIRA" ] && [ -n "$EXPIRA_EM" ]; then
+            EXPIRA="$EXPIRA_EM"
+            echo "Usando a data da variável TROPHY_TOKEN_EXPIRA_EM: $EXPIRA"
+          fi
+
+          if [ -z "$EXPIRA" ]; then
+            echo ""
+            echo "Não foi possível saber a data de expiração:"
+            echo "  - o token pode estar vencido ou revogado (nesse caso o GraphQL vai falhar), ou"
+            echo "  - foi criado sem data de expiração."
+            echo ""
+            echo "Para ter o aviso de vencimento, crie a variável de repositório"
+            echo "TROPHY_TOKEN_EXPIRA_EM (Settings > Secrets and variables > Actions >"
+            echo "Variables) com a data no formato AAAA-MM-DD."
+            echo ""
+            echo "::notice title=Validade do TROPHY_TOKEN desconhecida::Crie a variável TROPHY_TOKEN_EXPIRA_EM (AAAA-MM-DD) para receber o aviso de vencimento."
+            exit 0
+          fi
+
+          VENCIMENTO=$(date -u -d "$EXPIRA" +%s 2>/dev/null || true)
+
+          if [ -z "$VENCIMENTO" ]; then
+            echo ""
+            echo "Não entendi a data '$EXPIRA'. Use o formato AAAA-MM-DD."
+            echo ""
+            echo "::warning title=Data de expiração inválida::A data '$EXPIRA' não está no formato AAAA-MM-DD."
+            exit 0
+          fi
+
+          HOJE=$(date -u +%s)
+          DIAS=$(( (VENCIMENTO - HOJE) / 86400 ))
+
+          echo "Data de expiração: $EXPIRA"
+          echo "Dias restantes: $DIAS"
+          echo "Aviso a partir de: $AVISO_DIAS dias antes do vencimento"
+
+          {
+            echo "### Validade do TROPHY_TOKEN"
+            echo ""
+            echo "| Item | Valor |"
+            echo "| --- | --- |"
+            echo "| Expira em | $EXPIRA |"
+            echo "| Dias restantes | $DIAS |"
+            echo "| Aviso a partir de | $AVISO_DIAS dias |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$DIAS" -lt 0 ]; then
+            echo ""
+            echo "=========================================="
+            echo "ATENÇÃO: o TROPHY_TOKEN já venceu (expirou em $EXPIRA)."
+            echo "=========================================="
+            echo "Gere um novo token classic em https://github.com/settings/tokens"
+            echo "com os escopos read:user e public_repo e atualize o secret TROPHY_TOKEN."
+            echo ""
+            echo "::warning title=TROPHY_TOKEN vencido::O token expirou em $EXPIRA. Gere um novo token classic (read:user + public_repo) e atualize o secret TROPHY_TOKEN."
+            exit 0
+          fi
+
+          if [ "$DIAS" -le "$AVISO_DIAS" ]; then
+            echo ""
+            echo "=========================================="
+            echo "ATENÇÃO: o TROPHY_TOKEN expira em $DIAS dia(s) ($EXPIRA)."
+            echo "=========================================="
+            echo "Gere um novo token classic em https://github.com/settings/tokens"
+            echo "com os escopos read:user e public_repo, atualize o secret TROPHY_TOKEN"
+            echo "e ajuste a variável TROPHY_TOKEN_EXPIRA_EM."
+            echo ""
+            echo "::warning title=TROPHY_TOKEN expira em $DIAS dia(s)::Expira em $EXPIRA. Gere um novo token classic (read:user + public_repo), atualize o secret TROPHY_TOKEN e ajuste a variável TROPHY_TOKEN_EXPIRA_EM."
+          else
+            echo "Tudo certo: ainda faltam $DIAS dias para o token vencer."
+          fi
+
+      # ============================================================
       # 4. Testar especificamente o GraphQL
       # ============================================================
       - name: Testar GraphQL com TROPHY_TOKEN
